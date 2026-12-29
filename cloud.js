@@ -1,4 +1,4 @@
-const cloudConfig = {url:'',key:''};
+const cloudConfig = {"url":"https://yusvuvyewtawfpnvdtie.supabase.co","key":"sb_publishable_PYOt1s-xRlZEj5nFAuzhRQ_JwI2H2Ke"};
 const db = cloudConfig.url && cloudConfig.key && window.supabase
   ? window.supabase.createClient(cloudConfig.url,cloudConfig.key,{auth:{storageKey:KEY+'_auth'}}) : null;
 let revision=0,dirty=false,busy=false,conflict=null,epoch=0,ready=false;
@@ -24,7 +24,7 @@ function switchUser(user){
   if(account?.id===user?.id && ready) return;
   epoch++; ready=true; busy=false;conflict=null;revision=0;dirty=false;
   closeModal(); account=user;
-  if(!account){replaceJournal(load());statusText('Войти');return;}
+  if(!account){replaceJournal(load());statusText('Войти для синхронизации');return;}
   let saved;
   try{saved=JSON.parse(localStorage.getItem(localKey()));}catch{}
   revision=saved?.revision||0;dirty=!!saved?.dirty;
@@ -57,7 +57,7 @@ async function sync(){
       const payload=structuredClone(state);
       const table=db.from('module_journals');
       const query=revision ? table.update({payload,revision:revision+1}).eq('owner',owner).eq('revision',revision)
-                           : table.insert({payload});
+                           : table.insert({owner,payload});
       const res=await query.select('revision').single();
       if(token!==epoch)return;
       if(res.error)throw res.error;
@@ -76,7 +76,7 @@ function sortKeys(o){
   return o;
 }
 function accountDialog(){
-  if(!db)return toast('Подключение к Supabase ещё не настроено.');
+  if(!db)return toast('Не удалось загрузить модуль синхронизации. Обновите страницу.');
   if(!account){
     openModal(`<h3>Вход в расписание</h3>
     <form id="login"><div class="field"><label for="email">Электронная почта</label><input id="email" type="email" autocomplete="email" required></div>
@@ -91,7 +91,10 @@ function accountDialog(){
       try{
         const result=signup?await db.auth.signUp({...credentials,options:{emailRedirectTo:location.origin+location.pathname}}):await db.auth.signInWithPassword(credentials);
         if(result.error)throw result.error;
-        if(!result.data.session)toast('Проверьте почту для подтверждения регистрации.');
+        if(!result.data.session){
+          openModal('<h3>Проверьте почту</h3><p>Перейдите по ссылке в письме Supabase. Затем вернитесь сюда и войдите с тем же адресом и паролем.</p>');
+          return;
+        }
         closeModal();
       }catch(err){toast(err.message);form.querySelectorAll('button').forEach(b=>b.disabled=false);}
     };
