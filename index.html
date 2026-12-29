@@ -583,13 +583,12 @@ h4{margin:26px 0 8px;font-size:12px;font-weight:600;letter-spacing:.05em;text-tr
 .session-title + .lessonbig b{font-size:44px}
 .session-title + .lessonbig em{font-size:16px;line-height:1.45}
 .session-reason{margin:0;color:var(--red-fg);font-size:14px}
-.sync-line{display:flex;justify-content:flex-end;margin:-20px 0 14px}
-#sync{font-size:13px;color:#4b6282}
-@media(max-width:620px){.sync-line{margin:-10px 0 12px}}
+#sync{color:var(--muted);font-size:14px;margin-bottom:14px}
+#sync:empty{display:none}
 </style>
 </head>
 <body>
-<div class="shell">
+<div class="shell" inert>
   <header class="masthead">
     <div>
       <h1>Несмышленыши</h1>
@@ -600,7 +599,7 @@ h4{margin:26px 0 8px;font-size:12px;font-weight:600;letter-spacing:.05em;text-tr
     </div>
   </header>
   <main>
-    <div class="sync-line"><button class="btn plain small" id="sync">Войти для синхронизации</button></div>
+    <div id="sync" role="status">Загружаем расписание…</div>
     <div id="banner"></div>
     <div id="calbar"></div>
     <div id="cal"></div>
@@ -663,44 +662,91 @@ const lessonsOf = g => flatten(g.program, g.year);
    Группа хранит только точку отсчёта (startPos, startDate), интервал и список отмен (skips).
    Всё остальное (что проведено, что дальше) вычисляется: занятие, дата которого прошла и которое
    не отменено, считается проведённым автоматически. */
-let memoryOnly = false;
-let account=null;
-let state = load();
-
 function seed(){return {v:2,profile:{...DEFAULT_PROFILE},groups:[],ordered:[]};}
 function cleanGroupName(name){ return name.replace(/\s*[\u00b7\u00d7]\s*/gu,' ').replace(/\((понедельник|вторник|среда|четверг|пятница|суббота|воскресенье)\)/giu,'$1').trim(); }
-function migrate(s){
-  s.groups.forEach(g => {
-    g.name = cleanGroupName(g.name);
-    if(g.name === 'Средняя 1 год (новая группа)') g.name = 'Средняя 1 год';
-    const i = OLD_COLORS.indexOf(g.color); if(i >= 0) g.color = COLORS[i];
-    if(g.startDate === undefined){            /* старый формат: брали pos и nextDate как точку отсчёта */
-      g.startPos = g.pos || 0; g.startDate = g.nextDate; g.skips = [];
-      delete g.pos; delete g.nextDate;
-    }
-    g.skips = g.skips || [];
-    g.end = lessonEnd(g.time);
+const cloudConfig = {"url":"https://yusvuvyewtawfpnvdtie.supabase.co","key":"sb_publishable_PYOt1s-xRlZEj5nFAuzhRQ_JwI2H2Ke"};
+const endpoint=cloudConfig.url+'/rest/v1/shared_schedule?id=eq.1';
+let state=seed(), stamp='', sending=false, changed=false, loading=false;
+function validDate(s){return typeof s==='string' && /^\d{4}-\d\d-\d\d$/.test(s) && iso(parse(s))===s;}
+function readShared(data){
+  const result=seed(), p=data?.profile;
+  if(p && [p.name,p.city,p.gen].every(v=>typeof v==='string')){
+    result.profile={name:p.name,city:p.city,gen:p.gen,genManual:p.genManual===true};
+  }
+  result.ordered=Array.isArray(data?.ordered)?data.ordered.filter(x=>typeof x==='string'):[];
+  const ids=new Set();
+  for(const g of Array.isArray(data?.groups)?data.groups:[]){
+    if(!g || typeof g.id!=='string'|| !/^[a-zA-Z0-9_-]{1,60}$/.test(g.id)||ids.has(g.id)||
+       typeof g.name!=='string'|| typeof g.program!=='string'|| !Object.hasOwn(PROGRAMS,g.program)||
+       !yearOf(g.program,g.year)||!validDate(g.startDate)||!Number.isInteger(g.startPos)||g.startPos<0||
+       g.startPos>=lessonsOf(g).length || !Number.isInteger(g.interval)||g.interval<1||g.interval>60)continue;
+    ids.add(g.id);
+    const time=typeof g.time==='string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(g.time)?g.time:'';
+    const color=typeof g.color==='string'&&/^#[a-f\d]{6}$/i.test(g.color)?g.color:COLORS[0];
+    const skips=(Array.isArray(g.skips)?g.skips:[]).filter(s=>validDate(s?.date)).map(s=>({
+      date:s.date,reason:typeof s.reason==='string'?s.reason:'',next:validDate(s.next)?s.next:undefined
+    }));
+    result.groups.push({id:g.id,name:g.name,program:g.program,year:g.year,startDate:g.startDate,
+      startPos:g.startPos,interval:g.interval,time,end:lessonEnd(time),color,skips});
+  }
+  return result;
+}
+function previousSchedule(){
+  try{return readShared(JSON.parse(localStorage.getItem(KEY)));}catch{return seed();}
+}
+function notice(text){$('#sync').textContent=text;}
+async function requestSchedule(method='GET',body){
+  const write=method==='PATCH';
+  const response=await fetch(endpoint+(write?'&stamp=eq.'+encodeURIComponent(stamp):''),{
+    method,body,cache:'no-store',signal:AbortSignal.timeout(12000),
+    headers:{apikey:cloudConfig.key,...(write?{'Content-Type':'application/json',Prefer:'return=representation'}:{})}
   });
-  delete s.log; s.v = 2;
-  s.profile = s.profile || {...DEFAULT_PROFILE};
-  if(!Array.isArray(s.ordered)) s.ordered=[];
-  return s;
+  if(!response.ok)throw Error(response.status);
+  return (await response.json())[0];
 }
-function load(){
+async function refreshSchedule(){
+  if(loading||sending||changed||$('.modal, #ctx'))return;
+  loading=true;
+  const before=stamp;
   try{
-    const raw = localStorage.getItem(KEY);
-    if(raw){ const s = JSON.parse(raw); if(s && Array.isArray(s.groups)) return migrate(s); }
-  }catch(e){ memoryOnly = true; }
-  const s = seed();
-  try{ localStorage.setItem(KEY, JSON.stringify(s)); }catch(e){ memoryOnly = true; }
-  return s;
+    const row=await requestSchedule();
+    if(!row||!row.stamp)throw Error();
+    if(sending||changed||before!==stamp||$('.modal, #ctx'))return;
+    if(row.stamp!==stamp){
+      state=readShared(row.payload);stamp=row.stamp;cache.clear();closeToast();window.__undo=null;
+      $('.shell').inert=false;render();
+    }
+    notice('');
+  }catch{if(!changed)notice('Нет связи с расписанием. Повторяем подключение…');}
+  finally{loading=false;}
 }
-function save(){
-  cache.clear();
-  if(account) return queueSave();
-  try{ localStorage.setItem(KEY, JSON.stringify(state)); }catch(e){ memoryOnly = true; }
+function save(){cache.clear();changed=true;flushSchedule();}
+async function flushSchedule(){
+  if(!stamp||sending||!changed)return;
+  sending=true;
+  notice('Сохранение…');
+  try{
+    while(changed){
+      const body=JSON.stringify({payload:state});
+      const row=await requestSchedule('PATCH',body);
+      if(!row){
+        changed=false;closeModal();closeCtx();stamp='';$('.shell').inert=true;
+        notice('Обновляем расписание…');
+        sending=false;await refreshSchedule();
+        toast('Расписание изменилось на другом устройстве. Проверьте данные и повторите правку.');
+        return;
+      }
+      stamp=row.stamp;changed=body!==JSON.stringify({payload:state});
+    }
+    notice('');
+  }catch{notice('Изменения не сохранены. Не закрывайте страницу, повторяем отправку…');}
+  finally{sending=false;}
 }
-
+function updateShared(){if(changed)flushSchedule();else if(!document.hidden)refreshSchedule();}
+window.addEventListener('online',updateShared);
+window.addEventListener('focus',updateShared);
+window.addEventListener('beforeunload',e=>{if(changed){e.preventDefault();e.returnValue='';}});
+setInterval(updateShared,15000);
 /* ---------- расчёт расписания группы ---------- */
 const cache = new Map();
 function D(g){
@@ -847,8 +893,8 @@ function profileDialog(note){
       <span class="fhint">Подставляется само. Если склонилось неверно, исправьте здесь.</span></div>
     <div class="foot"><button class="btn primary" data-a="saveProfile">Сохранить</button></div>`);
   const n = $('#pName'), g = $('#pGen');
-  let manual = p.genManual;
-  n.oninput = () => { if(!manual) g.value = genitive(n.value); };
+  let manual = p.genManual && p.gen !== genitive(p.name);
+  n.oninput = () => { if(!manual || n.value!==p.name){manual=false;g.dataset.manual='';g.value=genitive(n.value);} };
   g.oninput = () => { manual = g.value.trim() !== '' && g.value !== genitive(n.value); g.dataset.manual = manual ? '1' : ''; };
   g.dataset.manual = manual ? '1' : '';
 }
@@ -1035,9 +1081,12 @@ function renderDone(){
 let lastDay = todayISO();
 function render(){
   const t = parse(todayISO());
-  $('#banner').innerHTML = memoryOnly ? '<div class="note err">Браузер не разрешает сохранять данные: отмены пропадут при закрытии вкладки. Откройте файл в Chrome, Edge или Firefox.</div>' : '';
+
   renderMe(); renderCal(); renderDone();
   if(!state.groups.length) $('#cal').innerHTML='<div class="empty-state">В расписании пока нет групп. <button class="btn" data-a="add">Добавить группу</button></div>';
+  if(!state.groups.length && previousSchedule().groups.length)
+    $('#cal').insertAdjacentHTML('beforeend','<button class="btn" data-a="bring">Перенести группы из браузера</button>');
+
 }
 let lastMin = nowHM();
 setInterval(() => { const m = nowHM(); if(m !== lastMin){ lastMin = m; lastDay = todayISO(); render(); } }, 20000);
@@ -1158,7 +1207,7 @@ function saveGroup(id){
   if(!$('#eDate').value){ $('#eDate').focus(); return; }
   const prog = $('#eProg').value, year = +$('#eYear').value;
   const pos = posFor(prog, year, +$('#eMod').value, +$('#eLesson').value), date = $('#eDate').value;
-  const interval = Math.max(1, +$('#eInt').value || 7), color = $('#eColor').value, time = $('#eTime').value, end = lessonEnd(time);
+  const interval = Math.min(60, Math.max(1, Math.round(+$('#eInt').value || 7))), color = $('#eColor').value, time = $('#eTime').value, end = lessonEnd(time);
   if(id){
     const g = state.groups.find(x => x.id === id), r = D(g);
     const moved = prog !== g.program || year !== g.year || pos !== r.pos || date !== r.nextDate || interval !== (g.interval || 7);
@@ -1186,6 +1235,12 @@ document.addEventListener('click', e => {
   const a = el.dataset.a, id = el.dataset.id, date = el.dataset.date;
   if(a === 'overlay'){ if(e.target === el) closeModal(); return; }
   if(a === 'close') return closeModal();
+  if(a==='bring'&&!state.groups.length){
+    if(confirm('Группы и комментарии к занятиям станут доступны всем, у кого есть ссылка. Перенести?')){
+      const local=previousSchedule();state.groups=local.groups;state.ordered=local.ordered;save();render();
+    }
+    return;
+  }
   if(a === 'add') return editDialog(null);
   if(a === 'profile') return profileDialog();
   if(a === 'saveProfile') return saveProfile();
@@ -1279,9 +1334,7 @@ document.addEventListener('keydown', ev => {
   }
 }, true);
 
-render();
+refreshSchedule();
 </script>
-<script src="./supabase.js"></script>
-<script src="./cloud.js"></script>
 </body>
 </html>
