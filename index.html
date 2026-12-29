@@ -583,6 +583,9 @@ h4{margin:26px 0 8px;font-size:12px;font-weight:600;letter-spacing:.05em;text-tr
 .session-title + .lessonbig b{font-size:44px}
 .session-title + .lessonbig em{font-size:16px;line-height:1.45}
 .session-reason{margin:0;color:var(--red-fg);font-size:14px}
+.sync-line{display:flex;justify-content:flex-end;margin:-20px 0 14px}
+#sync{font-size:13px;color:#4b6282}
+@media(max-width:620px){.sync-line{margin:-10px 0 12px}}
 </style>
 </head>
 <body>
@@ -597,6 +600,7 @@ h4{margin:26px 0 8px;font-size:12px;font-weight:600;letter-spacing:.05em;text-tr
     </div>
   </header>
   <main>
+    <div class="sync-line"><button class="btn plain small" id="sync">Войти</button></div>
     <div id="banner"></div>
     <div id="calbar"></div>
     <div id="cal"></div>
@@ -614,11 +618,6 @@ const OLD_COLORS = ['#3347c9','#17875c','#c9402f','#a96a00','#8b3fb8','#0a7f99',
 const KEY = 'journal_lessons_zhuykova_v1';
 const DEFAULT_PROFILE = {name:'Жуйкова Татьяна', city:'Тюмень', gen:'Жуйковой Татьяны', genManual:true};
 const ORDER_LABEL = {mladshaya:'Младшая', srednyaya:'Средняя', starshaya:'Старшая'};
-const DEFAULT_TIMES = [
-  ['Средняя 2 год пятница','17:00','19:00'], ['Средняя 2 год суббота','15:00','17:00'],
-  ['Младшая 2 год','10:00','12:00'], ['Средняя 4 год','12:30','14:30'],
-  ['Старшая 2 год','15:00','17:00'], ['Средняя 1 год','17:30','19:30'],
-];
 const DOW = ['Вс','Пн','Вт','Ср','Чт','Пт','Сб'];
 const MN = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
 const MG = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
@@ -665,24 +664,10 @@ const lessonsOf = g => flatten(g.program, g.year);
    Всё остальное (что проведено, что дальше) вычисляется: занятие, дата которого прошла и которое
    не отменено, считается проведённым автоматически. */
 let memoryOnly = false;
+let account=null;
 let state = load();
 
-function seedGroup(name, color, prog, year, modRe, lesson, date, time, end){
-  end = lessonEnd(time);
-  const y = yearOf(prog, year);
-  const mi = y.modules.findIndex(m => modRe.test(m.name));
-  return {id:uid(), name, color, program:prog, year, startPos:posFor(prog, year, Math.max(mi,0), lesson), startDate:date, interval:7, skips:[], time, end};
-}
-function seed(){
-  return {v:2, profile:{...DEFAULT_PROFILE}, groups:[
-    seedGroup('Средняя 2 год пятница', COLORS[0], 'srednyaya', 2, /Roblox/, 4, '2026-10-09', '17:00', '19:00'),
-    seedGroup('Средняя 2 год суббота', COLORS[1], 'srednyaya', 2, /Roblox/, 4, '2026-10-10', '15:00', '17:00'),
-    seedGroup('Младшая 2 год', COLORS[3], 'mladshaya', 2, /PowerPoint/, 4, '2026-10-11', '10:00', '12:00'),
-    seedGroup('Средняя 4 год', COLORS[4], 'srednyaya', 4, /WEB-мастер/, 4, '2026-10-11', '12:30', '14:30'),
-    seedGroup('Старшая 2 год', COLORS[2], 'starshaya', 2, /Язык программирования Python/, 4, '2026-10-11', '15:00', '17:00'),
-    seedGroup('Средняя 1 год', COLORS[5], 'srednyaya', 1, /./, 1, '2026-10-11', '17:30', '19:30'),
-  ]};
-}
+function seed(){return {v:2,profile:{...DEFAULT_PROFILE},groups:[],ordered:[]};}
 function cleanGroupName(name){ return name.replace(/\s*[\u00b7\u00d7]\s*/gu,' ').replace(/\((понедельник|вторник|среда|четверг|пятница|суббота|воскресенье)\)/giu,'$1').trim(); }
 function migrate(s){
   s.groups.forEach(g => {
@@ -694,15 +679,11 @@ function migrate(s){
       delete g.pos; delete g.nextDate;
     }
     g.skips = g.skips || [];
-    if(!g.time){
-      const T = DEFAULT_TIMES.find(x => x[0] === g.name);
-      if(T){ g.time = T[1]; }
-    }
     g.end = lessonEnd(g.time);
   });
   delete s.log; s.v = 2;
   s.profile = s.profile || {...DEFAULT_PROFILE};
-  delete s.ordered;
+  if(!Array.isArray(s.ordered)) s.ordered=[];
   return s;
 }
 function load(){
@@ -716,6 +697,7 @@ function load(){
 }
 function save(){
   cache.clear();
+  if(account) return queueSave();
   try{ localStorage.setItem(KEY, JSON.stringify(state)); }catch(e){ memoryOnly = true; }
 }
 
@@ -806,8 +788,7 @@ function genitive(full){
 }
 const orderWho = () => { const p = state.profile; return (p.genManual && p.gen) ? p.gen : genitive(p.name); };
 const orderKey = e => `${e.g.id}|${e.g.year}|${e.idx}`;
-const orderedNow = new Set();   /* сбрасывается при обновлении страницы */
-const isOrdered = e => orderedNow.has(orderKey(e));
+const isOrdered = e => state.ordered.includes(orderKey(e));
 function weekNewModules(start){
   const end = addDays(start, 6), list = [];
   state.groups.forEach(g => D(g).ev.forEach(e => {
@@ -840,8 +821,10 @@ async function copyOrder(week){
   const items = weekNewModules(week);
   if(!items.length) return;
   const text = orderText(items);
+  const original=state;
   const ok = await copyText(text);
-  items.forEach(e => orderedNow.add(orderKey(e)));
+  if(original!==state)return;
+  if(ok){state.ordered=[...new Set([...state.ordered,...items.map(orderKey)])];save();}
   render();
   if(!ok) return showOrder(text);
   const w = items.length === 1 ? 'модуль' : items.length < 5 ? 'модуля' : 'модулей';
@@ -1054,6 +1037,7 @@ function render(){
   const t = parse(todayISO());
   $('#banner').innerHTML = memoryOnly ? '<div class="note err">Браузер не разрешает сохранять данные: отмены пропадут при закрытии вкладки. Откройте файл в Chrome, Edge или Firefox.</div>' : '';
   renderMe(); renderCal(); renderDone();
+  if(!state.groups.length) $('#cal').innerHTML='<div class="empty-state">В расписании пока нет групп. <button class="btn" data-a="add">Добавить группу</button></div>';
 }
 let lastMin = nowHM();
 setInterval(() => { const m = nowHM(); if(m !== lastMin){ lastMin = m; lastDay = todayISO(); render(); } }, 20000);
@@ -1297,5 +1281,7 @@ document.addEventListener('keydown', ev => {
 
 render();
 </script>
+<script src="./supabase.js"></script>
+<script src="./cloud.js"></script>
 </body>
 </html>
