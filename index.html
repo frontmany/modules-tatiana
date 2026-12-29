@@ -891,7 +891,7 @@ function profileDialog(note){
     <div class="field"><label for="pCity">Город</label><input id="pCity" value="${esc(p.city)}" placeholder="Тюмень"></div>
     <div class="field"><label for="pGen">В заказе: «Заказ модулей для …»</label><input id="pGen" value="${esc(orderWho())}">
       <span class="fhint">Подставляется само. Если склонилось неверно, исправьте здесь.</span></div>
-    <div class="foot"><button class="btn primary" data-a="saveProfile">Сохранить</button></div>`);
+    <div class="foot">${!state.groups.length && previousSchedule().groups.length ? '<button class="btn" data-a="bring">Перенести группы из браузера</button>' : ''}<button class="btn primary" data-a="saveProfile">Сохранить</button></div>`);
   const n = $('#pName'), g = $('#pGen');
   let manual = p.genManual && p.gen !== genitive(p.name);
   n.oninput = () => { if(!manual || n.value!==p.name){manual=false;g.dataset.manual='';g.value=genitive(n.value);} };
@@ -1083,9 +1083,6 @@ function render(){
   const t = parse(todayISO());
 
   renderMe(); renderCal(); renderDone();
-  if(!state.groups.length) $('#cal').innerHTML='<div class="empty-state">В расписании пока нет групп. <button class="btn" data-a="add">Добавить группу</button></div>';
-  if(!state.groups.length && previousSchedule().groups.length)
-    $('#cal').insertAdjacentHTML('beforeend','<button class="btn" data-a="bring">Перенести группы из браузера</button>');
 
 }
 let lastMin = nowHM();
@@ -1237,7 +1234,7 @@ document.addEventListener('click', e => {
   if(a === 'close') return closeModal();
   if(a==='bring'&&!state.groups.length){
     if(confirm('Группы и комментарии к занятиям станут доступны всем, у кого есть ссылка. Перенести?')){
-      const local=previousSchedule();state.groups=local.groups;state.ordered=local.ordered;save();render();
+      const local=previousSchedule();state.groups=local.groups;state.ordered=local.ordered;save();closeModal();render();
     }
     return;
   }
